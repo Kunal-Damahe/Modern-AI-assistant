@@ -1,0 +1,11 @@
+streamlit==1.32.2
+langchain==0.1.10
+langchain-community==0.0.25
+langchain-google-genai==0.0.11
+google-generativeai==0.4.1
+pypdf==4.1.0
+sentence-transformers==2.6.1
+faiss-cpu==1.8.0
+python-dotenv==1.0.1
+SQLAlchemy==2.0.29
+greenlet==3.0.3

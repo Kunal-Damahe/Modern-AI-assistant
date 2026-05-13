@@ -1,0 +1,11 @@
+services:
+  rag-assistant:
+    build: .
+    ports:
+      - "8501:8501"
+    env_file:
+      - .env
+    volumes:
+      - ./vector_store:/app/vector_store
+      - ./data/uploads:/app/data/uploads
+    restart: unless-stopped

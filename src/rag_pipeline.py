@@ -1,0 +1,209 @@
+import os
+import json
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+from dotenv import load_dotenv
+
+from .pdf_loader import load_pdf
+from .text_splitter import split_documents
+from .vector_store import create_vector_store
+
+
+DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+FALLBACK_GEMINI_MODELS = [
+    DEFAULT_GEMINI_MODEL,
+    "gemini-2.5-flash-lite",
+    "gemini-2.5-pro",
+    "gemini-2.0-flash",
+    "gemini-flash-latest",
+    "gemini-pro",
+]
+
+UPLOAD_DIR = Path("data/uploads")
+INDEX_ROOT = Path("vector_store")
+
+
+def _safe_filename(filename):
+    return "".join(
+        character if character.isalnum() or character in ("-", "_", ".") else "_"
+        for character in filename
+    )
+
+
+def _load_pdf_with_display_name(pdf_path, display_name=None):
+    documents = load_pdf(str(pdf_path))
+    source_name = display_name or Path(pdf_path).name
+
+    for document in documents:
+        document.metadata["source"] = source_name
+
+    return documents
+
+
+def build_index_from_pdf(pdf_path, display_name=None):
+    documents = _load_pdf_with_display_name(pdf_path, display_name)
+    chunks = split_documents(documents)
+    vector_store = create_vector_store(chunks)
+    return vector_store, chunks
+
+
+def build_index_from_pdfs(pdf_paths):
+    documents = []
+
+    for pdf_path, display_name in pdf_paths:
+        documents.extend(_load_pdf_with_display_name(pdf_path, display_name))
+
+    chunks = split_documents(documents)
+    vector_store = create_vector_store(chunks)
+    return vector_store, chunks
+
+
+def retrieve_relevant_chunks(vector_store, question, k=4):
+    return vector_store.similarity_search(question, k=k)
+
+
+def retrieve_relevant_chunks_with_scores(vector_store, question, k=4):
+    results = vector_store.similarity_search_with_score(question, k=k)
+    documents = []
+
+    for document, score in results:
+        document.metadata["similarity_score"] = float(score)
+        documents.append(document)
+
+    return documents
+
+
+def format_context(documents):
+    context_blocks = []
+
+    for index, document in enumerate(documents, start=1):
+        source = Path(document.metadata.get("source", "uploaded document")).name
+        page = document.metadata.get("page")
+        page_text = f"page {page + 1}" if isinstance(page, int) else "unknown page"
+        context_blocks.append(
+            f"[Source {index}: {source}, {page_text}]\n{document.page_content}"
+        )
+
+    return "\n\n".join(context_blocks)
+
+
+def build_prompt(question, retrieved_documents):
+    context = format_context(retrieved_documents)
+
+    return f"""
+You are an AI research assistant. Answer the user's question using only the context below.
+
+Rules:
+- If the context does not contain the answer, say you could not find it in the uploaded document.
+- Be accurate, concise, and clear.
+- Include short source references like [Source 1] when making claims from the document.
+
+Context:
+{context}
+
+Question:
+{question}
+
+Answer:
+""".strip()
+
+
+def get_gemini_api_key():
+    load_dotenv()
+    api_key = os.getenv("GOOGLE_API_KEY")
+
+    if not api_key:
+        raise RuntimeError("GOOGLE_API_KEY is missing. Add it to your .env file.")
+
+    return api_key
+
+
+def call_gemini(prompt, model_name, api_key):
+    model_path = model_name
+    if model_path.startswith("models/"):
+        model_path = model_path.removeprefix("models/")
+
+    api_versions = ["v1beta", "v1"]
+    payload = {
+        "contents": [
+            {
+                "parts": [
+                    {
+                        "text": prompt,
+                    }
+                ]
+            }
+        ],
+        "generationConfig": {
+            "temperature": 0.2,
+            "maxOutputTokens": 1024,
+        },
+    }
+
+    last_error = None
+
+    for api_version in api_versions:
+        url = (
+            f"https://generativelanguage.googleapis.com/{api_version}/models/"
+            f"{model_path}:generateContent?key={api_key}"
+        )
+        request = Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+
+        try:
+            with urlopen(request, timeout=60) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except HTTPError as error:
+            detail = error.read().decode("utf-8", errors="replace")
+            last_error = RuntimeError(
+                f"{model_name} on {api_version} failed: {error.code} {detail}"
+            )
+            if error.code != 404:
+                raise last_error from error
+        except URLError as error:
+            raise RuntimeError(f"Could not reach Gemini API: {error.reason}") from error
+
+    raise last_error or RuntimeError(f"Gemini model {model_name} failed.")
+
+
+def generate_answer(question, retrieved_documents, model_name=DEFAULT_GEMINI_MODEL):
+    api_key = get_gemini_api_key()
+    prompt = build_prompt(question, retrieved_documents)
+    candidate_models = [model_name] + [
+        fallback for fallback in FALLBACK_GEMINI_MODELS if fallback != model_name
+    ]
+    errors = []
+
+    for candidate_model in candidate_models:
+        try:
+            data = call_gemini(prompt, candidate_model, api_key)
+            break
+        except RuntimeError as error:
+            errors.append(str(error))
+    else:
+        raise RuntimeError("Gemini API request failed:\n" + "\n".join(errors))
+
+    candidates = data.get("candidates", [])
+    if not candidates:
+        raise RuntimeError("Gemini returned no answer candidates.")
+
+    parts = candidates[0].get("content", {}).get("parts", [])
+    answer_parts = [part.get("text", "") for part in parts if part.get("text")]
+    answer = "\n".join(answer_parts).strip()
+
+    if not answer:
+        raise RuntimeError("Gemini returned an empty answer.")
+
+    return answer
+
+
+def answer_question(vector_store, question, k=4, model_name=DEFAULT_GEMINI_MODEL):
+    retrieved_documents = retrieve_relevant_chunks_with_scores(vector_store, question, k=k)
+    answer = generate_answer(question, retrieved_documents, model_name=model_name)
+    return answer, retrieved_documents
