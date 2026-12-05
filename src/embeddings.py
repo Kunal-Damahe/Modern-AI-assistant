@@ -9,6 +9,10 @@ from langchain_community.embeddings import HuggingFaceEmbeddings
 
 DEFAULT_EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 DEFAULT_HASH_DIMENSIONS = 384
+DEFAULT_EMBEDDING_BACKEND = "huggingface"
+
+def get_embedding_backend():
+        return os.getenv("RAG_EMBEDDING_BACKEND", DEFAULT_EMBEDDING_BACKEND).lower()
 
 
 class HashingEmbeddings(Embeddings):
@@ -42,9 +46,11 @@ class HashingEmbeddings(Embeddings):
 
         return [value / norm for value in vector]
 
+    
+
 
 def get_embedding_model(model_name=DEFAULT_EMBEDDING_MODEL):
-    backend = os.getenv("RAG_EMBEDDING_BACKEND", "hashing").lower()
+    backend = get_embedding_backend()
 
     if backend == "hashing":
         return HashingEmbeddings()
