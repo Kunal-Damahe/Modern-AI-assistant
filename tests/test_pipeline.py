@@ -11,8 +11,10 @@ from src.rag_pipeline import (
     answer_question,
     build_prompt,
     distance_to_similarity,
+    format_chat_history,
     format_context,
     retrieve_relevant_chunks_with_scores,
+    rewrite_question,
 )
 
 class PipelineTests(unittest.TestCase):
@@ -96,6 +98,19 @@ class PipelineTests(unittest.TestCase):
 
         self.assertEqual(answer, NOT_FOUND_MESSAGE)
         self.assertEqual(sources, [])
+
+    def test_rewrite_without_history_returns_question_unchanged(self):
+        self.assertEqual(rewrite_question("what is intent", []), "what is intent")
+
+    def test_chat_history_keeps_recent_messages_and_skips_errors(self):
+        history = [{"role": "user", "content": f"question {i}"} for i in range(10)]
+        history.append({"role": "assistant", "content": "Something went wrong: timeout"})
+
+        text = format_chat_history(history)
+
+        self.assertIn("User: question 9", text)
+        self.assertNotIn("question 0", text)
+        self.assertNotIn("Something went wrong", text)
 
 
 if __name__ == "__main__":
