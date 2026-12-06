@@ -13,6 +13,7 @@ Built with **LangChain · FAISS · Sentence-Transformers · Gemini · Streamlit 
 - Upload one or more PDFs and chat with them
 - **Semantic search** with `all-MiniLM-L6-v2` embeddings and a FAISS vector index
 - **Grounded answers**: the model must answer only from retrieved context, say "not found" otherwise, and cite `[Source N]`
+- **Relevance threshold**: if no chunk is relevant enough (cosine similarity < 0.30), the app answers "not found" **without calling the LLM**, which saves cost and latency
 - **Page-level citations**: every answer shows the exact chunks and pages it used
 - **Index caching**: uploads are fingerprinted with SHA-256, so the same PDFs are never re-embedded
 - **Model fallback**: if one Gemini model fails, the next one is tried automatically
@@ -117,6 +118,7 @@ streamlit run app.py
 |---|---|---|
 | `GOOGLE_API_KEY` | (required) | Your Gemini API key from Google AI Studio |
 | `RAG_EMBEDDING_BACKEND` | `huggingface` | `huggingface` = semantic search. `hashing` = offline keyword-style fallback, used for fast tests |
+| `RAG_MIN_RELEVANCE` | `0.30` | Minimum cosine similarity of the best chunk. Below it, the app answers "not found" without calling Gemini |
 
 ---
 
@@ -153,12 +155,11 @@ Known limitations of the current version:
 
 - **No conversation memory:** each question is answered on its own, so follow-ups like "explain it more" lose context.
 - **Scanned PDFs** (images only) are not supported, because there is no OCR yet.
-- **Always top-4:** chunks are retrieved even when none is relevant (the prompt handles this, but a similarity threshold would be better).
 - **No automated quality evaluation yet.**
 
 Planned:
 
-- [ ] Similarity threshold: return "not found" without calling the LLM
+- [x] Similarity threshold: return "not found" without calling the LLM
 - [ ] History-aware retrieval for follow-up questions
 - [ ] Hybrid search (BM25 + vectors) and a re-ranker
 - [ ] Evaluation with a test question set and RAGAS metrics
