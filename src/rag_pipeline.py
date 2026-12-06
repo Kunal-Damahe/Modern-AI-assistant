@@ -1,5 +1,6 @@
 import os
 import json
+import re
 from pathlib import Path
 from langchain_core.documents import Document
 from urllib.error import HTTPError, URLError
@@ -29,6 +30,14 @@ NOT_FOUND_MESSAGE = (
 
 
 MAX_HISTORY_MESSAGES = 6
+
+DEFAULT_RETRIEVAL_MODE = "vector"
+CANDIDATE_POOL = 10  # candidates taken from each retriever before fusion
+RRF_K = 60  # standard constant for Reciprocal Rank Fusion
+
+
+def get_retrieval_mode():
+    return os.getenv("RAG_RETRIEVAL_MODE", DEFAULT_RETRIEVAL_MODE).lower()
 
 
 def get_min_relevance():
@@ -83,19 +92,90 @@ def distance_to_similarity(distance):
     return 1 - distance / 2
 
 
-def retrieve_relevant_chunks_with_scores(vector_store, question, k=4):
-    results = vector_store.similarity_search_with_score(question, k=k)
-    documents = []
+def _tokenize(text):
+    return re.findall(r"[a-z0-9]+", text.lower())
 
-    for document, distance in results:
+
+def _chunk_key(document):
+    return document.metadata.get("chunk_id", document.page_content)
+
+
+def _bm25_index(vector_store):
+    """Build the BM25 keyword index once per vector store and reuse it."""
+    cached = getattr(vector_store, "_bm25_cache", None)
+    if cached is None:
+        from rank_bm25 import BM25Okapi
+
+        # FAISS keeps every chunk in its docstore; BM25 needs the full list.
+        chunks = list(vector_store.docstore._dict.values())
+        bm25 = BM25Okapi([_tokenize(chunk.page_content) for chunk in chunks])
+        cached = (bm25, chunks)
+        vector_store._bm25_cache = cached
+    return cached
+
+
+def _vector_search(vector_store, question, k):
+    results = vector_store.similarity_search_with_score(question, k=k)
+    return [(document, distance_to_similarity(float(distance))) for document, distance in results]
+
+
+def _hybrid_search(vector_store, question, k, pool=CANDIDATE_POOL):
+    """Combine vector search and BM25 keyword search with Reciprocal Rank Fusion."""
+    vector_results = _vector_search(vector_store, question, pool)
+
+    bm25, chunks = _bm25_index(vector_store)
+    scores = bm25.get_scores(_tokenize(question))
+    keyword_ranking = sorted(range(len(chunks)), key=lambda i: scores[i], reverse=True)
+    keyword_results = [chunks[i] for i in keyword_ranking[:pool] if scores[i] > 0]
+
+    fused_scores = {}
+    documents = {}
+    similarities = {}
+
+    for rank, (document, similarity) in enumerate(vector_results):
+        key = _chunk_key(document)
+        documents[key] = document
+        similarities[key] = similarity
+        fused_scores[key] = fused_scores.get(key, 0.0) + 1 / (RRF_K + rank + 1)
+
+    for rank, document in enumerate(keyword_results):
+        key = _chunk_key(document)
+        documents.setdefault(key, document)
+        fused_scores[key] = fused_scores.get(key, 0.0) + 1 / (RRF_K + rank + 1)
+
+    top_keys = sorted(fused_scores, key=fused_scores.get, reverse=True)[:k]
+
+    # Chunks found only by BM25 still need a cosine similarity for the threshold.
+    missing = [key for key in top_keys if key not in similarities]
+    if missing:
+        query_vector = vector_store._embed_query(question)
+        chunk_vectors = vector_store._embed_documents(
+            [documents[key].page_content for key in missing]
+        )
+        for key, chunk_vector in zip(missing, chunk_vectors):
+            similarities[key] = sum(a * b for a, b in zip(query_vector, chunk_vector))
+
+    return [(documents[key], similarities[key]) for key in top_keys]
+
+
+def retrieve_relevant_chunks_with_scores(vector_store, question, k=4, mode=None):
+    mode = mode or get_retrieval_mode()
+
+    if mode == "hybrid":
+        results = _hybrid_search(vector_store, question, k)
+    else:
+        results = _vector_search(vector_store, question, k)
+
+    documents = []
+    for document, similarity in results:
         # Copy the chunk: never modify the objects stored inside FAISS,
         # otherwise later questions overwrite the scores of earlier answers.
         metadata = dict(document.metadata)
-        metadata["distance"] = float(distance)
-        metadata["similarity_score"] = distance_to_similarity(float(distance))
+        metadata["similarity_score"] = float(similarity)
         documents.append(Document(page_content=document.page_content, metadata=metadata))
 
     return documents
+
 
 def format_context(documents):
     context_blocks = []

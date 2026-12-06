@@ -9,3 +9,4 @@ faiss-cpu==1.8.0
 python-dotenv==1.0.1
 SQLAlchemy==2.0.29
 greenlet==3.0.3
+rank-bm25==0.2.2

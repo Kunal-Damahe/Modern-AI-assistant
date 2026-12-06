@@ -1,0 +1,26 @@
+question,expected_pages,answerable
+what is intent,4,yes
+which classifier is used as a baseline,9,yes
+how many examples per intent are needed for an improved baseline,6,yes
+what columns should timetable.csv have,2,yes
+what is aliases.json used for,2;6;7,yes
+how should the data be split into training validation and test sets,6,yes
+which time format should the timetable use,2,yes
+what is the purpose of evaluation_questions.csv,2;8,yes
+which metrics should be reported for the classifier,9,yes
+what should the chatbot do when a question is unclear,9,yes
+what files and reports should interns submit,10,yes
+which intent label finds the teacher for a subject,4,yes
+why should test questions be kept out of the training data,6;8,yes
+how do we avoid leakage between training and testing,6,yes
+what does TF-IDF do in this project,9,yes
+which file is the source of truth for the schedule,2,yes
+what is the out_of_scope intent for,4,yes
+how many out of scope examples should we collect,6,yes
+what does LinearSVC predict,9,yes
+which database stores the timetable,2;3,yes
+who won the cricket world cup,,no
+what is the capital of France,,no
+how do I bake a chocolate cake,,no
+what salary do the interns get,,no
+how do I deploy the chatbot on AWS,,no
