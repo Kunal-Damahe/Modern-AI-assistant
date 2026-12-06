@@ -1,6 +1,7 @@
 import os
 import json
 from pathlib import Path
+from langchain_core.documents import Document
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -20,6 +21,15 @@ FALLBACK_GEMINI_MODELS = [
     "gemini-flash-latest",
     "gemini-pro",
 ]
+
+DEFAULT_MIN_RELEVANCE = 0.30
+NOT_FOUND_MESSAGE = (
+    "I could not find relevant information about this in the uploaded document."
+)
+
+
+def get_min_relevance():
+    return float(os.getenv("RAG_MIN_RELEVANCE", DEFAULT_MIN_RELEVANCE))
 
 UPLOAD_DIR = Path("data/uploads")
 INDEX_ROOT = Path("vector_store")
@@ -64,16 +74,25 @@ def retrieve_relevant_chunks(vector_store, question, k=4):
     return vector_store.similarity_search(question, k=k)
 
 
+def distance_to_similarity(distance):
+    """FAISS returns squared L2 distance. For normalized vectors,
+    distance = 2 - 2 * cosine, so cosine = 1 - distance / 2."""
+    return 1 - distance / 2
+
+
 def retrieve_relevant_chunks_with_scores(vector_store, question, k=4):
     results = vector_store.similarity_search_with_score(question, k=k)
     documents = []
 
-    for document, score in results:
-        document.metadata["similarity_score"] = float(score)
-        documents.append(document)
+    for document, distance in results:
+        # Copy the chunk: never modify the objects stored inside FAISS,
+        # otherwise later questions overwrite the scores of earlier answers.
+        metadata = dict(document.metadata)
+        metadata["distance"] = float(distance)
+        metadata["similarity_score"] = distance_to_similarity(float(distance))
+        documents.append(Document(page_content=document.page_content, metadata=metadata))
 
     return documents
-
 
 def format_context(documents):
     context_blocks = []
@@ -203,7 +222,22 @@ def generate_answer(question, retrieved_documents, model_name=DEFAULT_GEMINI_MOD
     return answer
 
 
-def answer_question(vector_store, question, k=4, model_name=DEFAULT_GEMINI_MODEL):
+def answer_question(
+    vector_store, question, k=4, model_name=DEFAULT_GEMINI_MODEL, min_relevance=None
+):
+    if min_relevance is None:
+        min_relevance = get_min_relevance()
+
     retrieved_documents = retrieve_relevant_chunks_with_scores(vector_store, question, k=k)
+    best_relevance = max(
+        (document.metadata["similarity_score"] for document in retrieved_documents),
+        default=0.0,
+    )
+
+    # Nothing relevant enough: answer directly, without calling Gemini.
+    if best_relevance < min_relevance:
+        return NOT_FOUND_MESSAGE, []
+
     answer = generate_answer(question, retrieved_documents, model_name=model_name)
     return answer, retrieved_documents
+

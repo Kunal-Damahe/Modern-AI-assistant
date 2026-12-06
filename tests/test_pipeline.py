@@ -3,10 +3,17 @@ import unittest
 from langchain_core.documents import Document
 
 from src.embeddings import HashingEmbeddings
-from src.rag_pipeline import build_prompt, format_context
+from src.rag_pipeline import build_prompt, distance_to_similarity, format_context
 from src.text_splitter import split_documents
 from src.vector_store import create_vector_store
-
+from src.rag_pipeline import (
+    NOT_FOUND_MESSAGE,
+    answer_question,
+    build_prompt,
+    distance_to_similarity,
+    format_context,
+    retrieve_relevant_chunks_with_scores,
+)
 
 class PipelineTests(unittest.TestCase):
     def test_split_documents_adds_chunk_ids(self):
@@ -54,6 +61,41 @@ class PipelineTests(unittest.TestCase):
         self.assertIn("What is self-attention?", prompt)
         self.assertIn("Self-attention compares", context)
         self.assertIn("Source 1", prompt)
+
+    def test_distance_to_similarity(self):
+        self.assertAlmostEqual(distance_to_similarity(0.0), 1.0)  # identical
+        self.assertAlmostEqual(distance_to_similarity(2.0), 0.0)  # unrelated
+        self.assertAlmostEqual(distance_to_similarity(1.085), 0.4575)
+
+
+    def _small_store(self):
+        chunks = [
+            Document(
+                page_content="Transformers use self-attention to connect tokens.",
+                metadata={"source": "paper.pdf", "page": 0},
+                ),
+            Document(
+                page_content="Bananas are yellow fruit.",
+                metadata={"source": "fruit.pdf", "page": 0},
+                ),
+                ]
+        return create_vector_store(chunks, HashingEmbeddings())
+
+    def test_scores_of_earlier_answers_are_not_overwritten(self):
+        store = self._small_store()
+        first = retrieve_relevant_chunks_with_scores(store, "self-attention tokens", k=2)
+        score_before = first[0].metadata["similarity_score"]
+
+        retrieve_relevant_chunks_with_scores(store, "yellow bananas", k=2)
+
+        self.assertEqual(first[0].metadata["similarity_score"], score_before)
+
+    def test_low_relevance_returns_not_found_without_llm(self):
+        store = self._small_store()
+        answer, sources = answer_question(store, "capital of France", min_relevance=0.99)
+
+        self.assertEqual(answer, NOT_FOUND_MESSAGE)
+        self.assertEqual(sources, [])
 
 
 if __name__ == "__main__":

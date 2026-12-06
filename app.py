@@ -30,8 +30,7 @@ def render_sources(sources):
         page = document.metadata.get("page")
         score = document.metadata.get("similarity_score")
         page_label = f"Page {page + 1}" if isinstance(page, int) else "Unknown page"
-        score_label = f" | score {score:.3f}" if isinstance(score, float) else ""
-
+        score_label = f" | relevance {score:.2f}" if isinstance(score, float) else ""
         with st.expander(f"Source {index}: {source} - {page_label}{score_label}"):
             st.write(document.page_content)
 
