@@ -8,7 +8,7 @@ from dotenv import load_dotenv
 
 from src.rag_pipeline import answer_question, build_index_from_pdfs
 from src.vector_store import index_exists, load_vector_store, save_vector_store
-
+from src.embeddings import get_embedding_backend
 
 st.set_page_config(
     page_title="AI Research Assistant",
@@ -41,7 +41,7 @@ load_dotenv()
 
 def uploads_fingerprint(uploaded_files):
     digest = hashlib.sha256()
-    embedding_backend = os.getenv("RAG_EMBEDDING_BACKEND", "hashing").lower()
+    embedding_backend = get_embedding_backend()
 
     digest.update(f"embedding_backend:{embedding_backend}".encode("utf-8"))
 
