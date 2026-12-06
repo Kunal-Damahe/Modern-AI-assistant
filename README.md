@@ -1,168 +1,172 @@
-# AI Research Assistant
+# AI Research Assistant: Chat with your PDFs (RAG)
 
-A production-style Retrieval-Augmented Generation (RAG) app for chatting with PDF documents.
+Upload PDFs and ask questions in plain English. The answers come **only from your documents**, with **page-level citations** so you can verify every claim.
+
+Built with **LangChain · FAISS · Sentence-Transformers · Gemini · Streamlit · Docker**.
+
+![App screenshot](docs/screenshot_after.png)
+
+---
 
 ## Features
 
-- Upload one or more PDFs
-- Extract and chunk document text
-- Build a FAISS vector index
-- Ask natural-language questions
-- Retrieve relevant source chunks
-- Generate grounded answers with Gemini
-- Show page-level citations and retrieved source text
-- Persist FAISS indexes for repeated uploads
+- Upload one or more PDFs and chat with them
+- **Semantic search** with `all-MiniLM-L6-v2` embeddings and a FAISS vector index
+- **Grounded answers**: the model must answer only from retrieved context, say "not found" otherwise, and cite `[Source N]`
+- **Page-level citations**: every answer shows the exact chunks and pages it used
+- **Index caching**: uploads are fingerprinted with SHA-256, so the same PDFs are never re-embedded
+- **Model fallback**: if one Gemini model fails, the next one is tried automatically
+- **Dockerized**: CPU-only PyTorch, embedding model baked into the image, health check
+- Unit tests for chunking, retrieval and prompt building
 
-## Architecture
+---
+
+## How it works
+
+```mermaid
+flowchart LR
+    subgraph Indexing["Indexing (once per upload)"]
+        A[PDF] --> B[PyPDFLoader<br/>page-wise text]
+        B --> C[Chunking<br/>1000 chars, 200 overlap]
+        C --> D[Embeddings<br/>all-MiniLM-L6-v2]
+        D --> E[(FAISS index<br/>saved to disk)]
+    end
+    subgraph Querying["Querying (every question)"]
+        Q[Question] --> QE[Embed question]
+        QE --> R[Top-4 similar chunks]
+        E --> R
+        R --> P[Grounded prompt<br/>+ source labels]
+        P --> G[Gemini 2.5 Flash]
+        G --> O[Answer + citations]
+    end
+```
+
+1. **Load:** `PyPDFLoader` reads each page and keeps the page number in metadata.
+2. **Chunk:** `RecursiveCharacterTextSplitter` splits at paragraph → line → sentence boundaries (1000 characters, 200 overlap).
+3. **Embed and store:** chunks become 384-dimensional normalized vectors stored in FAISS.
+4. **Retrieve:** the question is embedded with the **same model**, and the 4 nearest chunks are returned.
+5. **Generate:** Gemini answers using only those chunks (temperature 0.2) and cites its sources.
+
+---
+
+## Results: fixing a retrieval failure
+
+The first version used keyword-style **hashing embeddings** by default. They only match identical words, not meaning.
+
+Test document: a 10-page project guide. Question: **"what is intent"**. The definition is on **page 4**.
+
+| | Hashing embeddings (before) | Semantic embeddings (after) |
+|---|---|---|
+| Pages retrieved | 8, 10, 8, 6 (page 4 missed) | 8, **4**, 10, 7 |
+| Best distance (lower = closer) | 1.417 | **1.085** |
+| Answer | "Could not find the definition" | **"An intent is the user's goal"** ✅ |
+
+Because the word "intent" appears on almost every page, keyword matching couldn't tell which chunk *defines* it. Semantic embeddings fixed this. Even in the failing case, the model answered "not found" instead of making something up, so the grounding prompt worked as intended.
+
+| Before | After |
+|---|---|
+| ![Before](docs/screenshot_before.png) | ![After](docs/screenshot_after.png) |
+
+---
+
+## Tech stack
+
+| Layer | Tool | Why |
+|---|---|---|
+| UI | Streamlit | Chat UI and file upload in pure Python |
+| PDF loading | LangChain `PyPDFLoader` | One document per page, page numbers kept |
+| Chunking | `RecursiveCharacterTextSplitter` | Splits at natural text boundaries |
+| Embeddings | `sentence-transformers/all-MiniLM-L6-v2` | Small, fast, free, runs on CPU |
+| Vector store | FAISS | Fast local similarity search |
+| LLM | Google Gemini 2.5 Flash (with fallbacks) | Fast, low cost, follows instructions well |
+| Deployment | Docker, Docker Compose | Reproducible environment |
+
+---
+
+## Quick start
+
+### Option 1: Docker (recommended)
+
+```bash
+git clone https://github.com/Kunal-Damahe/Modern-AI-assistant.git
+cd Modern-AI-assistant
+cp .env.example .env          # Windows: copy .env.example .env
+# add your Gemini key to .env
+docker compose up -d --build
+```
+
+Open **http://localhost:8501**. Stop it with `docker compose down`.
+
+The FAISS indexes and uploads are stored in mounted volumes, so they survive container restarts. Your API key is **never** copied into the image (`.env` is in `.dockerignore`); it is passed at runtime.
+
+### Option 2: Local Python
+
+Requires Python 3.11.
+
+```bash
+python -m venv venv
+venv\Scripts\activate          # macOS/Linux: source venv/bin/activate
+pip install -r requirements.txt
+copy .env.example .env         # macOS/Linux: cp .env.example .env
+streamlit run app.py
+```
+
+### Configuration (`.env`)
+
+| Variable | Default | Description |
+|---|---|---|
+| `GOOGLE_API_KEY` | (required) | Your Gemini API key from Google AI Studio |
+| `RAG_EMBEDDING_BACKEND` | `huggingface` | `huggingface` = semantic search. `hashing` = offline keyword-style fallback, used for fast tests |
+
+---
+
+## Tests
+
+```bash
+python -m unittest discover tests
+```
+
+The tests cover chunk metadata, vector retrieval and prompt construction. They use the offline hashing embeddings, so they run in under a second with no downloads or API key.
+
+---
+
+## Project structure
 
 ```text
-User uploads PDFs
-        |
-        v
-PyPDFLoader extracts text
-        |
-        v
-RecursiveCharacterTextSplitter creates chunks
-        |
-        v
-Embeddings convert chunks into vectors
-        |
-        v
-FAISS stores and searches vectors
-        |
-        v
-Gemini receives question + retrieved context
-        |
-        v
-Streamlit shows answer and citations
+├── app.py                 # Streamlit UI, upload handling, index caching
+├── src/
+│   ├── pdf_loader.py      # PDF → page documents
+│   ├── text_splitter.py   # Chunking + chunk_id metadata
+│   ├── embeddings.py      # Semantic and hashing embedding backends
+│   ├── vector_store.py    # FAISS create / save / load
+│   └── rag_pipeline.py    # Retrieval, prompt, Gemini call with fallback
+├── tests/                 # Unit tests
+├── Dockerfile
+└── docker-compose.yml
 ```
 
-## Tech Stack
+---
 
-| Layer | Tool |
-| --- | --- |
-| UI | Streamlit |
-| PDF loading | LangChain PyPDFLoader |
-| Chunking | LangChain RecursiveCharacterTextSplitter |
-| Embeddings | Sentence Transformers or offline hashing fallback |
-| Vector DB | FAISS |
-| LLM | Google Gemini |
-| Backend | Python |
+## Limitations and roadmap
 
-## Setup
+Known limitations of the current version:
 
-Create your environment file:
+- **No conversation memory:** each question is answered on its own, so follow-ups like "explain it more" lose context.
+- **Scanned PDFs** (images only) are not supported, because there is no OCR yet.
+- **Always top-4:** chunks are retrieved even when none is relevant (the prompt handles this, but a similarity threshold would be better).
+- **No automated quality evaluation yet.**
 
-```powershell
-copy .env.example .env
-```
+Planned:
 
-Add your Gemini key to `.env`:
+- [ ] Similarity threshold: return "not found" without calling the LLM
+- [ ] History-aware retrieval for follow-up questions
+- [ ] Hybrid search (BM25 + vectors) and a re-ranker
+- [ ] Evaluation with a test question set and RAGAS metrics
+- [ ] Upgrade to current LangChain and the `google-genai` SDK
+- [ ] Public demo deployment
 
-```text
-GOOGLE_API_KEY=your_key_here
-```
+---
 
-Install dependencies:
+## Author
 
-```powershell
-venv\Scripts\pip.exe install -r requirements.txt
-```
-
-Run the app:
-
-```powershell
-venv\Scripts\streamlit.exe run app.py
-```
-
-Open:
-
-```text
-http://localhost:8501
-```
-
-## Embedding Modes
-
-The default mode is:
-
-```text
-RAG_EMBEDDING_BACKEND=hashing
-```
-
-This works offline and is useful for demos. For stronger semantic retrieval, use:
-
-```text
-RAG_EMBEDDING_BACKEND=huggingface
-```
-
-That mode downloads `sentence-transformers/all-MiniLM-L6-v2` the first time it runs.
-
-## Run Tests
-
-```powershell
-venv\Scripts\python.exe -m unittest discover tests
-```
-
-## Run With Docker
-
-Build the image:
-
-```powershell
-docker build -t ai-research-assistant .
-```
-
-Run the container:
-
-```powershell
-docker run --env-file .env -p 8501:8501 ai-research-assistant
-```
-
-Or use Docker Compose:
-
-```powershell
-docker compose up --build
-```
-
-Open:
-
-```text
-http://localhost:8501
-```
-
-## Publish To GitHub
-
-Initialize Git:
-
-```powershell
-git init
-git add .
-git commit -m "Initial AI Research Assistant project"
-```
-
-Create an empty GitHub repository, then connect it:
-
-```powershell
-git remote add origin https://github.com/YOUR_USERNAME/rag-assistant.git
-git branch -M main
-git push -u origin main
-```
-
-Do not commit `.env`. Use `.env.example` to show required environment variables.
-
-## Project Structure
-
-```text
-app.py                  Streamlit application
-src/pdf_loader.py       PDF loading
-src/text_splitter.py    Chunking
-src/embeddings.py       Embedding backends
-src/vector_store.py     FAISS helpers
-src/rag_pipeline.py     Retrieval and Gemini answer generation
-tests/                  Basic pipeline tests
-```
-
-## Notes
-
-- Keep `.env` private. Do not commit API keys.
-- FAISS indexes are saved under `vector_store/`.
-- Uploaded PDFs are stored under `data/uploads/`.
+**Kunal Damahe** · [GitHub](https://github.com/Kunal-Damahe) · [LinkedIn](https://linkedin.com/in/kunaldamahe)
