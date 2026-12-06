@@ -170,6 +170,7 @@ else:
                     answer, sources = answer_question(
                         st.session_state["vector_store"],
                         question,
+                        chat_history=st.session_state["messages"][:-1],
                     )
                     st.markdown(answer)
                     render_sources(sources)

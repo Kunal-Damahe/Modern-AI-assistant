@@ -28,6 +28,9 @@ NOT_FOUND_MESSAGE = (
 )
 
 
+MAX_HISTORY_MESSAGES = 6
+
+
 def get_min_relevance():
     return float(os.getenv("RAG_MIN_RELEVANCE", DEFAULT_MIN_RELEVANCE))
 
@@ -191,9 +194,8 @@ def call_gemini(prompt, model_name, api_key):
     raise last_error or RuntimeError(f"Gemini model {model_name} failed.")
 
 
-def generate_answer(question, retrieved_documents, model_name=DEFAULT_GEMINI_MODEL):
+def generate_text(prompt, model_name=DEFAULT_GEMINI_MODEL):
     api_key = get_gemini_api_key()
-    prompt = build_prompt(question, retrieved_documents)
     candidate_models = [model_name] + [
         fallback for fallback in FALLBACK_GEMINI_MODELS if fallback != model_name
     ]
@@ -222,13 +224,72 @@ def generate_answer(question, retrieved_documents, model_name=DEFAULT_GEMINI_MOD
     return answer
 
 
+def generate_answer(question, retrieved_documents, model_name=DEFAULT_GEMINI_MODEL):
+    prompt = build_prompt(question, retrieved_documents)
+    return generate_text(prompt, model_name=model_name)
+
+
+def format_chat_history(chat_history, max_messages=MAX_HISTORY_MESSAGES):
+    lines = []
+
+    for message in (chat_history or [])[-max_messages:]:
+        content = str(message.get("content", "")).strip()
+        if not content or content.startswith("Something went wrong"):
+            continue
+        role = "User" if message.get("role") == "user" else "Assistant"
+        lines.append(f"{role}: {content[:500]}")
+
+    return "\n".join(lines)
+
+
+def build_rewrite_prompt(question, history_text):
+    return f"""
+Rewrite the user's latest question so it can be understood without the conversation.
+Replace words like "it", "this", "that" or "more" with the topic they refer to.
+If the question is already clear on its own, return it unchanged.
+Return only the rewritten question, nothing else.
+
+Conversation:
+{history_text}
+
+Latest question: {question}
+
+Standalone question:
+""".strip()
+
+
+def rewrite_question(question, chat_history, model_name=DEFAULT_GEMINI_MODEL):
+    history_text = format_chat_history(chat_history)
+
+    # First question: nothing to rewrite, so no extra LLM call.
+    if not history_text:
+        return question
+
+    try:
+        rewritten = generate_text(build_rewrite_prompt(question, history_text), model_name)
+    except RuntimeError:
+        return question
+
+    return rewritten.strip().strip('"') or question
+
+
 def answer_question(
-    vector_store, question, k=4, model_name=DEFAULT_GEMINI_MODEL, min_relevance=None
+    vector_store,
+    question,
+    k=4,
+    model_name=DEFAULT_GEMINI_MODEL,
+    min_relevance=None,
+    chat_history=None,
 ):
     if min_relevance is None:
         min_relevance = get_min_relevance()
 
-    retrieved_documents = retrieve_relevant_chunks_with_scores(vector_store, question, k=k)
+    # Turn follow-ups like "explain it more" into a standalone question.
+    search_question = rewrite_question(question, chat_history, model_name=model_name)
+
+    retrieved_documents = retrieve_relevant_chunks_with_scores(
+        vector_store, search_question, k=k
+    )
     best_relevance = max(
         (document.metadata["similarity_score"] for document in retrieved_documents),
         default=0.0,
@@ -238,6 +299,6 @@ def answer_question(
     if best_relevance < min_relevance:
         return NOT_FOUND_MESSAGE, []
 
-    answer = generate_answer(question, retrieved_documents, model_name=model_name)
+    answer = generate_answer(search_question, retrieved_documents, model_name=model_name)
     return answer, retrieved_documents
 

@@ -14,6 +14,7 @@ Built with **LangChain · FAISS · Sentence-Transformers · Gemini · Streamlit 
 - **Semantic search** with `all-MiniLM-L6-v2` embeddings and a FAISS vector index
 - **Grounded answers**: the model must answer only from retrieved context, say "not found" otherwise, and cite `[Source N]`
 - **Relevance threshold**: if no chunk is relevant enough (cosine similarity < 0.30), the app answers "not found" **without calling the LLM**, which saves cost and latency
+ - **Conversation memory**: follow-up questions ("give me examples of it") are rewritten into standalone questions using the last 6 messages before retrieval. The first question costs no extra LLM call
 - **Page-level citations**: every answer shows the exact chunks and pages it used
 - **Index caching**: uploads are fingerprinted with SHA-256, so the same PDFs are never re-embedded
 - **Model fallback**: if one Gemini model fails, the next one is tried automatically
@@ -153,14 +154,13 @@ The tests cover chunk metadata, vector retrieval and prompt construction. They u
 
 Known limitations of the current version:
 
-- **No conversation memory:** each question is answered on its own, so follow-ups like "explain it more" lose context.
 - **Scanned PDFs** (images only) are not supported, because there is no OCR yet.
 - **No automated quality evaluation yet.**
 
 Planned:
 
 - [x] Similarity threshold: return "not found" without calling the LLM
-- [ ] History-aware retrieval for follow-up questions
+- [x] History-aware retrieval for follow-up questions
 - [ ] Hybrid search (BM25 + vectors) and a re-ranker
 - [ ] Evaluation with a test question set and RAGAS metrics
 - [ ] Upgrade to current LangChain and the `google-genai` SDK
