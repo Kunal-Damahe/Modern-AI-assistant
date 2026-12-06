@@ -13,7 +13,7 @@ RUN pip install --upgrade pip \
 
 # 2. Install the rest (copied alone first so Docker can cache this layer)
 COPY requirements.txt .
-RUN pip install -r requirements.txt
+RUN pip install --retries 10 --timeout 60 -r requirements.txt
 
 # 3. Download the embedding model at build time, so containers start fast and work offline
 RUN python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('sentence-transformers/all-MiniLM-L6-v2')"
