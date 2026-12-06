@@ -31,7 +31,7 @@ NOT_FOUND_MESSAGE = (
 
 MAX_HISTORY_MESSAGES = 6
 
-DEFAULT_RETRIEVAL_MODE = "vector"
+DEFAULT_RETRIEVAL_MODE = "hybrid"
 CANDIDATE_POOL = 10  # candidates taken from each retriever before fusion
 RRF_K = 60  # standard constant for Reciprocal Rank Fusion
 
@@ -155,14 +155,29 @@ def _hybrid_search(vector_store, question, k, pool=CANDIDATE_POOL):
         for key, chunk_vector in zip(missing, chunk_vectors):
             similarities[key] = sum(a * b for a, b in zip(query_vector, chunk_vector))
 
-    return [(documents[key], similarities[key]) for key in top_keys]
+    # Best cosine among all candidates: used by the "not found" threshold, so
+    # re-ranking by keywords never hides that a relevant chunk exists.
+    pool_best = max(similarities.values(), default=0.0)
+    return [(documents[key], similarities[key]) for key in top_keys], pool_best
+
+
+def best_relevance(documents):
+    """Relevance used for the "not found" decision."""
+    return max(
+        (
+            document.metadata.get("pool_best_relevance", document.metadata["similarity_score"])
+            for document in documents
+        ),
+        default=0.0,
+    )
 
 
 def retrieve_relevant_chunks_with_scores(vector_store, question, k=4, mode=None):
     mode = mode or get_retrieval_mode()
 
+    pool_best = None
     if mode == "hybrid":
-        results = _hybrid_search(vector_store, question, k)
+        results, pool_best = _hybrid_search(vector_store, question, k)
     else:
         results = _vector_search(vector_store, question, k)
 
@@ -172,6 +187,8 @@ def retrieve_relevant_chunks_with_scores(vector_store, question, k=4, mode=None)
         # otherwise later questions overwrite the scores of earlier answers.
         metadata = dict(document.metadata)
         metadata["similarity_score"] = float(similarity)
+        if pool_best is not None:
+            metadata["pool_best_relevance"] = float(pool_best)
         documents.append(Document(page_content=document.page_content, metadata=metadata))
 
     return documents
@@ -370,13 +387,8 @@ def answer_question(
     retrieved_documents = retrieve_relevant_chunks_with_scores(
         vector_store, search_question, k=k
     )
-    best_relevance = max(
-        (document.metadata["similarity_score"] for document in retrieved_documents),
-        default=0.0,
-    )
-
     # Nothing relevant enough: answer directly, without calling Gemini.
-    if best_relevance < min_relevance:
+    if best_relevance(retrieved_documents) < min_relevance:
         return NOT_FOUND_MESSAGE, []
 
     answer = generate_answer(search_question, retrieved_documents, model_name=model_name)
