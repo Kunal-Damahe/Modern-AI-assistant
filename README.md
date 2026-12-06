@@ -147,6 +147,17 @@ copy .env.example .env         # macOS/Linux: cp .env.example .env
 streamlit run app.py
 ```
 
+### Option 3: Streamlit Community Cloud (free public demo)
+
+1. Sign in at [share.streamlit.io](https://share.streamlit.io) with GitHub and click **Create app**.
+2. Choose this repository, branch `main`, main file `app.py`. Under **Advanced settings**, pick Python 3.11.
+3. In **Secrets**, add:
+   ```toml
+   GOOGLE_API_KEY = "your_key"
+   RAG_MAX_QUESTIONS_PER_SESSION = "15"
+   ```
+4. Deploy. Visitors can click **Try with a sample document** (`docs/sample_rag_guide.pdf`, a short public guide to RAG) instead of uploading their own PDF.
+
 ### Configuration (`.env`)
 
 | Variable | Default | Description |
@@ -154,6 +165,7 @@ streamlit run app.py
 | `GOOGLE_API_KEY` | (required) | Your Gemini API key from Google AI Studio |
 | `RAG_EMBEDDING_BACKEND` | `huggingface` | `huggingface` = semantic search. `hashing` = offline keyword-style fallback, used for fast tests |
 | `RAG_RETRIEVAL_MODE` | `hybrid` | `hybrid` = semantic + BM25. `vector` = semantic only |
+| `RAG_MAX_QUESTIONS_PER_SESSION` | `0` | Questions allowed per browser session (`0` = unlimited). Set it on public deployments to protect your API key |
 | `RAG_MIN_RELEVANCE` | `0.30` | Minimum cosine similarity of the best chunk. Below it, the app answers "not found" without calling Gemini |
 
 ---

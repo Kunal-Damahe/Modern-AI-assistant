@@ -10,6 +10,28 @@ from src.rag_pipeline import answer_question, build_index_from_pdfs
 from src.vector_store import index_exists, load_vector_store, save_vector_store
 from src.embeddings import get_embedding_backend
 
+SAMPLE_PDF = Path("docs/sample_rag_guide.pdf")
+
+
+def get_question_limit():
+    """Questions allowed per browser session; 0 means unlimited (local default)."""
+    try:
+        return max(0, int(os.getenv("RAG_MAX_QUESTIONS_PER_SESSION", "0")))
+    except ValueError:
+        return 0
+
+
+class LocalFile:
+    """Gives a file on disk the same interface as a Streamlit upload."""
+
+    def __init__(self, path):
+        self.name = path.name
+        self._data = path.read_bytes()
+
+    def getvalue(self):
+        return self._data
+
+
 st.set_page_config(
     page_title="AI Research Assistant",
     layout="wide",
@@ -22,6 +44,7 @@ def reset_document_state():
     st.session_state["document_names"] = []
     st.session_state["messages"] = []
     st.session_state["index_id"] = None
+    st.session_state["use_sample"] = False
 
 
 def render_sources(sources):
@@ -89,6 +112,8 @@ for key, default_value in {
     "document_names": [],
     "messages": [],
     "index_id": None,
+    "use_sample": False,
+    "questions_asked": 0,
 }.items():
     if key not in st.session_state:
         st.session_state[key] = default_value
@@ -103,6 +128,15 @@ with st.sidebar:
         type=["pdf"],
         accept_multiple_files=True,
     )
+
+    if not uploaded_files and SAMPLE_PDF.exists() and not st.session_state["use_sample"]:
+        if st.button("Try with a sample document", use_container_width=True):
+            st.session_state["use_sample"] = True
+            st.rerun()
+
+    if not uploaded_files and st.session_state["use_sample"] and SAMPLE_PDF.exists():
+        uploaded_files = [LocalFile(SAMPLE_PDF)]
+        st.caption("Using the sample document. Try: *What is hybrid search?*")
 
     if uploaded_files:
         index_id = uploads_fingerprint(uploaded_files)
@@ -148,7 +182,7 @@ with st.sidebar:
 
 
 if not st.session_state["vector_store"]:
-    st.info("Upload one or more PDFs to start asking questions.")
+    st.info("Upload one or more PDFs, or click **Try with a sample document** in the sidebar.")
 else:
     for message in st.session_state["messages"]:
         with st.chat_message(message["role"]):
@@ -156,9 +190,21 @@ else:
             if message.get("sources"):
                 render_sources(message["sources"])
 
-    question = st.chat_input("Ask a question about the uploaded PDF")
+    question_limit = get_question_limit()
+    limit_reached = question_limit and st.session_state["questions_asked"] >= question_limit
 
-    if question:
+    if limit_reached:
+        st.warning(
+            f"This public demo allows {question_limit} questions per session. "
+            "Run it locally or with Docker for unlimited use (see the README)."
+        )
+
+    question = st.chat_input(
+        "Ask a question about the uploaded PDF", disabled=bool(limit_reached)
+    )
+
+    if question and not limit_reached:
+        st.session_state["questions_asked"] += 1
         st.session_state["messages"].append({"role": "user", "content": question})
 
         with st.chat_message("user"):
