@@ -10,6 +10,7 @@ from src.vector_store import create_vector_store
 from src.rag_pipeline import (
     NOT_FOUND_MESSAGE,
     answer_question,
+    best_relevance,
     build_prompt,
     distance_to_similarity,
     format_chat_history,
@@ -119,6 +120,15 @@ class PipelineTests(unittest.TestCase):
 
         self.assertIn("Bananas", results[0].page_content)
         self.assertIn("similarity_score", results[0].metadata)
+
+    def test_hybrid_threshold_uses_best_candidate(self):
+        documents = [
+            Document(
+                page_content="keyword match",
+                metadata={"similarity_score": 0.1, "pool_best_relevance": 0.6},
+            )
+        ]
+        self.assertEqual(best_relevance(documents), 0.6)
 
     def test_first_hit_rank(self):
         self.assertEqual(first_hit_rank([8, 4, 10], {4}), 2)

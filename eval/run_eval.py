@@ -42,7 +42,11 @@ def evaluate_backend(backend, pdf_path, questions, modes, k, min_relevance):
     os.environ["RAG_EMBEDDING_BACKEND"] = backend
 
     from src.evaluation import first_hit_rank, summarize
-    from src.rag_pipeline import build_index_from_pdfs, retrieve_relevant_chunks_with_scores
+    from src.rag_pipeline import (
+        best_relevance,
+        build_index_from_pdfs,
+        retrieve_relevant_chunks_with_scores,
+    )
 
     vector_store, _ = build_index_from_pdfs([(pdf_path, pdf_path.name)])
     output = []
@@ -59,9 +63,7 @@ def evaluate_backend(backend, pdf_path, questions, modes, k, min_relevance):
                     **item,
                     "pages": pages,
                     "rank": first_hit_rank(pages, set(item["expected_pages"])),
-                    "best_relevance": max(
-                        (doc.metadata["similarity_score"] for doc in documents), default=0.0
-                    ),
+                    "best_relevance": best_relevance(documents),
                 }
             )
         output.append(

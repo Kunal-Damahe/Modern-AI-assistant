@@ -11,7 +11,7 @@ Built with **LangChain · FAISS · Sentence-Transformers · Gemini · Streamlit 
 ## Features
 
 - Upload one or more PDFs and chat with them
-- **Semantic search** with `all-MiniLM-L6-v2` embeddings and a FAISS vector index
+- **Hybrid search**: semantic search (`all-MiniLM-L6-v2` + FAISS) combined with BM25 keyword search using Reciprocal Rank Fusion
 - **Grounded answers**: the model must answer only from retrieved context, say "not found" otherwise, and cite `[Source N]`
 - **Relevance threshold**: if no chunk is relevant enough (cosine similarity < 0.30), the app answers "not found" **without calling the LLM**, which saves cost and latency
  - **Conversation memory**: follow-up questions ("give me examples of it") are rewritten into standalone questions using the last 6 messages before retrieval. The first question costs no extra LLM call
@@ -19,7 +19,8 @@ Built with **LangChain · FAISS · Sentence-Transformers · Gemini · Streamlit 
 - **Index caching**: uploads are fingerprinted with SHA-256, so the same PDFs are never re-embedded
 - **Model fallback**: if one Gemini model fails, the next one is tried automatically
 - **Dockerized**: CPU-only PyTorch, embedding model baked into the image, health check
-- Unit tests for chunking, retrieval and prompt building
+- **Retrieval evaluation**: 25 labelled questions, Hit@4 / MRR / reject rates, run with one command (no LLM cost)
+- Unit tests for chunking, retrieval, hybrid fusion, threshold and metrics
 
 ---
 
@@ -46,7 +47,7 @@ flowchart LR
 1. **Load:** `PyPDFLoader` reads each page and keeps the page number in metadata.
 2. **Chunk:** `RecursiveCharacterTextSplitter` splits at paragraph → line → sentence boundaries (1000 characters, 200 overlap).
 3. **Embed and store:** chunks become 384-dimensional normalized vectors stored in FAISS.
-4. **Retrieve:** the question is embedded with the **same model**, and the 4 nearest chunks are returned.
+4. **Retrieve (hybrid):** the top 10 chunks from vector search and the top 10 from BM25 keyword search are merged with Reciprocal Rank Fusion, and the best 4 are kept. The "not found" threshold uses the best cosine similarity among all candidates.
 5. **Generate:** Gemini answers using only those chunks (temperature 0.2) and cites its sources.
 
 ---
@@ -71,6 +72,38 @@ Because the word "intent" appears on almost every page, keyword matching couldn'
 
 ---
 
+## Evaluation
+
+Retrieval is measured on 25 labelled questions about the test document: 20 answerable (each with the page that contains the answer) and 5 unanswerable. No LLM calls, so it is free and repeatable.
+
+| Configuration | Hit@4 | MRR | False rejects | Correct rejects |
+|---|---|---|---|---|
+| Hashing + vector (original default) | 75% | 0.58 | 40% | 80% |
+| Hashing + hybrid | 95% | 0.74 | 40% | 80% |
+| Semantic + vector | 90% | 0.80 | 5% | 100% |
+| **Semantic + hybrid (current default)** | **100%** | **0.86** | **5%** | **100%** |
+
+- **Hit@4**: answerable questions where a chunk from the correct page was retrieved
+- **MRR**: mean reciprocal rank of the first correct chunk (1.0 = always first)
+- **False rejects**: answerable questions wrongly answered "not found" (lower is better)
+- **Correct rejects**: unanswerable questions correctly answered "not found" (higher is better)
+
+What the numbers showed:
+
+- Switching from hashing to semantic embeddings cut false rejects from 40% to 5%.
+- Adding BM25 to semantic search raised Hit@4 from 90% to 100%, helping questions with exact terms such as `aliases.json` or `LinearSVC`.
+- In a first version, hybrid search raised false rejects to 10%, because keyword-ranked chunks could push the highest-similarity chunk out of the top 4. The threshold now uses the best similarity among all candidates.
+
+Run it on your own document (edit `eval/questions.csv` first):
+
+```bash
+python eval/run_eval.py --pdf path/to/document.pdf
+```
+
+The per-question breakdown is written to [`eval/results.md`](eval/results.md).
+
+---
+
 ## Tech stack
 
 | Layer | Tool | Why |
@@ -80,6 +113,7 @@ Because the word "intent" appears on almost every page, keyword matching couldn'
 | Chunking | `RecursiveCharacterTextSplitter` | Splits at natural text boundaries |
 | Embeddings | `sentence-transformers/all-MiniLM-L6-v2` | Small, fast, free, runs on CPU |
 | Vector store | FAISS | Fast local similarity search |
+| Keyword search | BM25 (`rank-bm25`) | Exact terms, names and file names that embeddings can miss |
 | LLM | Google Gemini 2.5 Flash (with fallbacks) | Fast, low cost, follows instructions well |
 | Deployment | Docker, Docker Compose | Reproducible environment |
 
@@ -119,6 +153,7 @@ streamlit run app.py
 |---|---|---|
 | `GOOGLE_API_KEY` | (required) | Your Gemini API key from Google AI Studio |
 | `RAG_EMBEDDING_BACKEND` | `huggingface` | `huggingface` = semantic search. `hashing` = offline keyword-style fallback, used for fast tests |
+| `RAG_RETRIEVAL_MODE` | `hybrid` | `hybrid` = semantic + BM25. `vector` = semantic only |
 | `RAG_MIN_RELEVANCE` | `0.30` | Minimum cosine similarity of the best chunk. Below it, the app answers "not found" without calling Gemini |
 
 ---
@@ -129,7 +164,7 @@ streamlit run app.py
 python -m unittest discover tests
 ```
 
-The tests cover chunk metadata, vector retrieval and prompt construction. They use the offline hashing embeddings, so they run in under a second with no downloads or API key.
+The tests cover chunking, retrieval, hybrid fusion, the relevance threshold, conversation history and the evaluation metrics. They use the offline hashing embeddings, so they run in under a second with no downloads or API key.
 
 ---
 
@@ -142,7 +177,12 @@ The tests cover chunk metadata, vector retrieval and prompt construction. They u
 │   ├── text_splitter.py   # Chunking + chunk_id metadata
 │   ├── embeddings.py      # Semantic and hashing embedding backends
 │   ├── vector_store.py    # FAISS create / save / load
-│   └── rag_pipeline.py    # Retrieval, prompt, Gemini call with fallback
+│   ├── rag_pipeline.py    # Retrieval (vector/hybrid), prompt, memory, Gemini call
+│   └── evaluation.py      # Retrieval metrics (Hit@k, MRR, reject rates)
+├── eval/
+│   ├── questions.csv      # Labelled evaluation questions
+│   ├── run_eval.py        # Runs every configuration and writes results.md
+│   └── results.md         # Latest evaluation results
 ├── tests/                 # Unit tests
 ├── Dockerfile
 └── docker-compose.yml
@@ -155,14 +195,16 @@ The tests cover chunk metadata, vector retrieval and prompt construction. They u
 Known limitations of the current version:
 
 - **Scanned PDFs** (images only) are not supported, because there is no OCR yet.
-- **No automated quality evaluation yet.**
+- **Evaluation covers retrieval only:** answer quality is not yet scored automatically, and the test set is small (25 questions, one document).
 
 Planned:
 
 - [x] Similarity threshold: return "not found" without calling the LLM
 - [x] History-aware retrieval for follow-up questions
-- [ ] Hybrid search (BM25 + vectors) and a re-ranker
-- [ ] Evaluation with a test question set and RAGAS metrics
+- [x] Hybrid search (BM25 + vectors)
+- [x] Retrieval evaluation with a labelled question set
+- [ ] Cross-encoder re-ranker
+- [ ] LLM-judged answer quality (RAGAS: faithfulness, answer relevancy)
 - [ ] Upgrade to current LangChain and the `google-genai` SDK
 - [ ] Public demo deployment
 
