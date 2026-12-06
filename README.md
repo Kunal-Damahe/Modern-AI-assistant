@@ -3,7 +3,7 @@
 Upload PDFs and ask questions in plain English. The answers come **only from your documents**, with **page-level citations** so you can verify every claim.
 
 Built with **LangChain · FAISS · Sentence-Transformers · Gemini · Streamlit · Docker**.
-
+[![Open the live demo](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://kunal-rag-assistant.streamlit.app)
 ![App screenshot](docs/screenshot_after.png)
 
 ---
