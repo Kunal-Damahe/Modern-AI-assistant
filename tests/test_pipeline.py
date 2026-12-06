@@ -3,6 +3,7 @@ import unittest
 from langchain_core.documents import Document
 
 from src.embeddings import HashingEmbeddings
+from src.evaluation import first_hit_rank, summarize
 from src.rag_pipeline import build_prompt, distance_to_similarity, format_context
 from src.text_splitter import split_documents
 from src.vector_store import create_vector_store
@@ -111,6 +112,30 @@ class PipelineTests(unittest.TestCase):
         self.assertIn("User: question 9", text)
         self.assertNotIn("question 0", text)
         self.assertNotIn("Something went wrong", text)
+
+    def test_hybrid_search_returns_scored_relevant_chunk(self):
+        store = self._small_store()
+        results = retrieve_relevant_chunks_with_scores(store, "yellow bananas", k=1, mode="hybrid")
+
+        self.assertIn("Bananas", results[0].page_content)
+        self.assertIn("similarity_score", results[0].metadata)
+
+    def test_first_hit_rank(self):
+        self.assertEqual(first_hit_rank([8, 4, 10], {4}), 2)
+        self.assertIsNone(first_hit_rank([8, 10], {4}))
+
+    def test_summarize_metrics(self):
+        results = [
+            {"answerable": True, "rank": 1, "best_relevance": 0.5},
+            {"answerable": True, "rank": None, "best_relevance": 0.2},
+            {"answerable": False, "rank": None, "best_relevance": 0.1},
+        ]
+        metrics = summarize(results, min_relevance=0.3)
+
+        self.assertEqual(metrics["hit_rate"], 0.5)
+        self.assertEqual(metrics["mrr"], 0.5)
+        self.assertEqual(metrics["false_reject_rate"], 0.5)
+        self.assertEqual(metrics["correct_reject_rate"], 1.0)
 
 
 if __name__ == "__main__":
